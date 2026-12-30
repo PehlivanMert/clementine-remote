@@ -8,188 +8,127 @@ import { LibraryView } from './components/LibraryView';
 import { SearchView } from './components/SearchView';
 import { SystemView } from './components/SystemView';
 import { LoginModal } from './components/LoginModal';
-import { PlayerStatus, PlaylistInfo, TrackMetadata, SleepTimerStatus } from './types';
+import { PlayerStatus, QueueState, SleepTimerStatus } from './types';
 import { useWebSocket } from './hooks/useWebSocket';
 import { useMediaSession } from './hooks/useMediaSession';
-import { api, resolveServerUrl } from './api';
+import { api, getStoredToken } from './api';
 
 export const App: React.FC = () => {
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => !!localStorage.getItem('clementine_token'));
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => Boolean(getStoredToken()));
   const [isServerOnline, setIsServerOnline] = useState<boolean>(false);
   const [currentTab, setCurrentTab] = useState<TabType>('player');
   const [status, setStatus] = useState<PlayerStatus | null>(null);
-  const [playlists, setPlaylists] = useState<PlaylistInfo[]>([]);
-  const [selectedPlaylistId, setSelectedPlaylistId] = useState<number | null>(null);
-  const [songs, setSongs] = useState<TrackMetadata[]>([]);
+  const [queue, setQueue] = useState<QueueState>({ current_unique_id: null, items: [] });
   const [sleepTimer, setSleepTimer] = useState<SleepTimerStatus | null>(null);
 
-  // iOS Lock Screen Controls & Background Keepalive
   useMediaSession(status);
-
-  const selectedPlaylistIdRef = React.useRef<number | null>(selectedPlaylistId);
-  selectedPlaylistIdRef.current = selectedPlaylistId;
-
-  const playlistsRef = React.useRef<PlaylistInfo[]>(playlists);
-  playlistsRef.current = playlists;
-
-  const songsRef = React.useRef<TrackMetadata[]>(songs);
-  songsRef.current = songs;
 
   const fetchInitialState = useCallback(async () => {
     try {
-      const s = await api.getStatus();
+      const [s, q] = await Promise.all([api.getStatus(), api.getQueue()]);
       setStatus(s);
+      setQueue(q);
       api.getSleepTimer().then(setSleepTimer).catch(() => {});
-      const pls = await api.getPlaylists();
-      setPlaylists(pls);
-      const activePl = pls.find((p) => p.active) || pls[0];
-      if (activePl) {
-        setSelectedPlaylistId((prev) => prev ?? activePl.id);
-        const sngs = await api.getPlaylistSongs(activePl.id);
-        setSongs(sngs);
-      }
     } catch (e) {
       console.error('Initial state fetch error:', e);
     }
   }, []);
 
-  const checkConnectivity = useCallback(async (force = false) => {
+  const checkConnectivity = useCallback(async () => {
     try {
-      await resolveServerUrl(force);
       const sys = await api.getSystemInfo();
       setIsServerOnline(true);
-
       const auth = await api.checkAuth();
       setIsAuthenticated(auth.authenticated);
-
-      if (auth.authenticated && sys.clementine_connected) {
+      if (auth.authenticated) {
         await fetchInitialState();
+      }
+      if (auth.authenticated && sys.feishin_connected === false) {
+        setStatus((prev) => (prev ? { ...prev, feishin_connected: false, state: 'Idle' } : null));
       }
     } catch {
       setIsServerOnline(false);
     }
   }, [fetchInitialState]);
 
-  // Initial Auth Check & Tunnel/Server Endpoint Discovery
   useEffect(() => {
     checkConnectivity();
-
-    const handleAuthReq = () => {
-      setIsAuthenticated(false);
-    };
+    const handleAuthReq = () => setIsAuthenticated(false);
     window.addEventListener('auth_required', handleAuthReq);
     return () => window.removeEventListener('auth_required', handleAuthReq);
   }, [checkConnectivity]);
 
-  // Save last played track to localStorage for persistent offline memory
   useEffect(() => {
-    if (status?.current_track && status.current_track.title) {
+    if (status?.current_track?.title) {
       try {
         localStorage.setItem(
-          'clementine_last_track',
-          JSON.stringify({
-            track: status.current_track,
-            savedAt: Date.now(),
-          })
+          'feishin_last_track',
+          JSON.stringify({ track: status.current_track, savedAt: Date.now() })
         );
-      } catch {
-        // quota
-      }
+      } catch {}
     }
   }, [status?.current_track]);
 
-  // WebSocket Event Handler
   const handleWsEvent = useCallback((event: string, data: any) => {
     switch (event) {
       case 'initial_state':
-        if (data.status) setStatus(data.status);
-        if (data.playlists) setPlaylists(data.playlists);
-        if (data.active_playlist_id) {
-          setSelectedPlaylistId((prev) => prev ?? data.active_playlist_id);
-        }
-        if (data.active_songs) setSongs(data.active_songs);
+        if (data?.status) setStatus(data.status);
+        if (data?.queue) setQueue(data.queue);
         break;
-
+      case 'status_updated':
+        if (data) setStatus(data);
+        break;
       case 'state_changed':
-        setStatus((prev) => (prev ? { ...prev, state: data } : null));
+        setStatus((prev) => (prev ? { ...prev, state: data } : prev));
         break;
-
       case 'track_changed':
-        setStatus((prev) => (prev ? { ...prev, current_track: data, duration: data.length } : null));
+        setStatus((prev) =>
+          prev ? { ...prev, current_track: data, duration: data?.length || 0, position: 0 } : prev
+        );
         break;
-
       case 'position_changed':
-        setStatus((prev) => (prev ? { ...prev, position: data } : null));
+        setStatus((prev) => (prev ? { ...prev, position: data } : prev));
         break;
-
       case 'volume_changed':
-        setStatus((prev) => (prev ? { ...prev, volume: data } : null));
+        setStatus((prev) => (prev ? { ...prev, volume: data } : prev));
         break;
-
       case 'repeat_changed':
-        setStatus((prev) => (prev ? { ...prev, repeat_mode: data } : null));
+        setStatus((prev) =>
+          prev ? { ...prev, repeat_mode: data.mode, repeat_label: data.label } : prev
+        );
         break;
-
       case 'shuffle_changed':
-        setStatus((prev) => (prev ? { ...prev, shuffle_mode: data } : null));
+        setStatus((prev) =>
+          prev ? { ...prev, shuffle_mode: data.mode, shuffle: data.shuffle } : prev
+        );
         break;
-
-      case 'clementine_connection_changed':
-        setStatus((prev) => (prev ? { ...prev, clementine_connected: data } : null));
+      case 'favorite_changed':
+        setStatus((prev) => {
+          if (!prev?.current_track || prev.current_track.id !== data?.id) return prev;
+          return { ...prev, current_track: { ...prev.current_track, user_favorite: data.favorite } };
+        });
         break;
-
+      case 'rating_changed':
+        setStatus((prev) => {
+          if (!prev?.current_track || prev.current_track.id !== data?.id) return prev;
+          return { ...prev, current_track: { ...prev.current_track, user_rating: data.rating } };
+        });
+        break;
+      case 'queue_updated':
+        if (data) setQueue(data);
+        break;
+      case 'radio_status_changed':
+        setStatus((prev) => (prev ? { ...prev, radio_active: Boolean(data?.isActive) } : prev));
+        break;
+      case 'accent_color_changed':
+        setStatus((prev) => (prev ? { ...prev, accent_color: data } : prev));
+        break;
+      case 'feishin_connection_changed':
+        setStatus((prev) => (prev ? { ...prev, feishin_connected: Boolean(data) } : prev));
+        break;
       case 'sleep_timer_updated':
         setSleepTimer(data);
         break;
-
-      case 'active_playlist_changed':
-        setPlaylists((prev) =>
-          prev.map((p) => ({ ...p, active: p.id === data }))
-        );
-        break;
-
-      case 'playlist_songs_updated':
-        if (data && Array.isArray(data.songs)) {
-          const active = playlistsRef.current.find((p) => p.active) || playlistsRef.current[0];
-          const viewedId = selectedPlaylistIdRef.current ?? active?.id ?? 1;
-          if (data.playlist_id === viewedId) {
-            setSongs(data.songs);
-          }
-          setPlaylists((prev) =>
-            prev.map((p) =>
-              p.id === data.playlist_id ? { ...p, item_count: data.songs.length } : p
-            )
-          );
-        }
-        break;
-
-      case 'playlists_updated':
-        if (Array.isArray(data)) {
-          setPlaylists(data);
-          const active = data.find((p) => p.active) || data[0];
-          const currentSelected = selectedPlaylistIdRef.current;
-          const nextSelected = currentSelected && data.some((p) => p.id === currentSelected)
-            ? currentSelected
-            : (active ? active.id : null);
-
-          if (nextSelected !== currentSelected) {
-            setSelectedPlaylistId(nextSelected);
-          }
-
-          const viewed = data.find((p) => p.id === nextSelected);
-          if (viewed && songsRef.current.length !== viewed.item_count) {
-            api.getPlaylistSongs(viewed.id, true)
-              .then((fresh) => {
-                const nowViewed = selectedPlaylistIdRef.current ?? (data.find((p) => p.active) || data[0])?.id;
-                if (nowViewed === viewed.id) {
-                  setSongs(fresh);
-                }
-              })
-              .catch(() => {});
-          }
-        }
-        break;
-
       default:
         break;
     }
@@ -197,206 +136,49 @@ export const App: React.FC = () => {
 
   const { isConnected: wsConnected, reconnect: reconnectWs } = useWebSocket(handleWsEvent, isAuthenticated);
 
-  // Auto-poll when disconnected to smoothly recover when Clementine starts
+  // Smooth auto-recovery polling when Feishin or WS is offline
   useEffect(() => {
-    if (wsConnected && status?.clementine_connected) return;
-
-    const interval = setInterval(async () => {
-      try {
-        await resolveServerUrl();
-        const sys = await api.getSystemInfo();
-        setIsServerOnline(true);
-        if (sys.clementine_connected) {
-          const auth = await api.checkAuth();
-          setIsAuthenticated(auth.authenticated);
-          if (auth.authenticated) {
-            fetchInitialState();
-          }
-        }
-      } catch {
-        setIsServerOnline(false);
-      }
-    }, 3000);
-
+    if (wsConnected && status?.feishin_connected) return;
+    const interval = setInterval(() => {
+      checkConnectivity();
+      if (!wsConnected && isAuthenticated) reconnectWs();
+    }, 3500);
     return () => clearInterval(interval);
-  }, [wsConnected, status?.clementine_connected, fetchInitialState]);
-
-  const activePlaylist = playlists.find((p) => p.active) || playlists[0] || null;
-  const currentViewedPlaylist = playlists.find((p) => p.id === selectedPlaylistId) || activePlaylist;
-
-  const handleSelectPlaylist = async (id: number) => {
-    setSelectedPlaylistId(id);
-    try {
-      const sngs = await api.getPlaylistSongs(id);
-      setSongs(sngs);
-    } catch (e) {
-      console.error('Failed to load playlist songs', e);
-    }
-  };
-
-  const handleCreatePlaylist = async (name: string) => {
-    await api.createPlaylist(name);
-    try {
-      const pls = await api.getPlaylists();
-      setPlaylists(pls);
-      const created = pls.find((p) => p.name === name);
-      if (created) {
-        await handleSelectPlaylist(created.id);
-      }
-    } catch (e) {
-      console.error('Failed to refresh after create', e);
-    }
-  };
-
-  const handleRenamePlaylist = async (id: number, name: string) => {
-    await api.renamePlaylist(id, name);
-    try {
-      const pls = await api.getPlaylists();
-      setPlaylists(pls);
-    } catch (e) {
-      console.error('Failed to refresh after rename', e);
-    }
-  };
-
-  const handleActivatePlaylist = async (id: number) => {
-    await api.activatePlaylist(id);
-    setPlaylists((prev) =>
-      prev.map((p) => ({ ...p, active: p.id === id }))
-    );
-  };
-
-  const handleClosePlaylist = async (id: number) => {
-    await api.closePlaylist(id);
-    try {
-      const pls = await api.getPlaylists();
-      setPlaylists(pls);
-      if (selectedPlaylistId === id) {
-        const next = pls.find((p) => p.active) || pls[0];
-        if (next) {
-          await handleSelectPlaylist(next.id);
-        } else {
-          setSelectedPlaylistId(null);
-          setSongs([]);
-        }
-      }
-    } catch (e) {
-      console.error('Failed to refresh after close', e);
-    }
-  };
-
-  const handleRemoveSong = async (playlistId: number, index: number) => {
-    // 1. Optimistic local removal
-    setSongs((prev) => {
-      const next = prev.filter((s, i) => (s.index !== undefined ? s.index !== index : i !== index));
-      return next.map((s, idx) => ({ ...s, index: idx }));
-    });
-    setPlaylists((prev) =>
-      prev.map((p) =>
-        p.id === playlistId ? { ...p, item_count: Math.max(0, p.item_count - 1) } : p
-      )
-    );
-
-    // 2. Call backend
-    try {
-      await api.removeSongs(playlistId, [index]);
-    } catch (e) {
-      console.error('Failed to remove song:', e);
-      const [freshSongs, freshPlaylists] = await Promise.all([
-        api.getPlaylistSongs(playlistId, true),
-        api.getPlaylists(),
-      ]);
-      setSongs(freshSongs);
-      setPlaylists(freshPlaylists);
-    }
-  };
-
-  const handleClearPlaylist = async (playlistId: number) => {
-    setSongs([]);
-    setPlaylists((prev) =>
-      prev.map((p) => (p.id === playlistId ? { ...p, item_count: 0 } : p))
-    );
-    try {
-      await api.clearPlaylist(playlistId);
-    } catch (e) {
-      console.error('Failed to clear playlist:', e);
-      const [freshSongs, freshPlaylists] = await Promise.all([
-        api.getPlaylistSongs(playlistId, true),
-        api.getPlaylists(),
-      ]);
-      setSongs(freshSongs);
-      setPlaylists(freshPlaylists);
-    }
-  };
-
-  const handleRefreshPlaylist = async () => {
-    const targetId = selectedPlaylistId || activePlaylist?.id || 1;
-    try {
-      const [freshSongs, freshPlaylists] = await Promise.all([
-        api.getPlaylistSongs(targetId, true),
-        api.getPlaylists(),
-      ]);
-      setSongs(freshSongs);
-      setPlaylists(freshPlaylists);
-    } catch (e) {
-      console.error('Failed to refresh playlist:', e);
-    }
-  };
+  }, [wsConnected, status?.feishin_connected, isAuthenticated, checkConnectivity, reconnectWs]);
 
   return (
     <div className="h-screen h-[100dvh] bg-hifi-900 text-slate-100 flex flex-col font-sans overflow-hidden">
-      {/* Top Navigation */}
-      <Navbar
-        status={status}
-        wsConnected={wsConnected}
-        onOpenSystem={() => setCurrentTab('system')}
-      />
+      <Navbar status={status} wsConnected={wsConnected} onOpenSystem={() => setCurrentTab('system')} />
 
-      {/* Main Content Area */}
       <main className="flex-1 main-content-layout safe-x flex flex-col min-h-0 overflow-y-auto">
         {currentTab === 'player' && (
-          (window.location.search.includes('offline=true') || !wsConnected || !status?.clementine_connected) ? (
+          (!isServerOnline || !status?.feishin_connected) ? (
             <OfflineView
               wsConnected={wsConnected}
               status={status}
-              onRetry={() => checkConnectivity(true)}
+              onRetry={() => {
+                checkConnectivity();
+                reconnectWs();
+              }}
               onBrowseLibrary={() => setCurrentTab('queue')}
             />
           ) : (
-            <NowPlaying
-              status={status}
-              sleepTimer={sleepTimer}
-              onTimerUpdate={setSleepTimer}
-            />
+            <NowPlaying status={status} sleepTimer={sleepTimer} onTimerUpdate={setSleepTimer} />
           )
         )}
         {currentTab === 'queue' && (
           <PlaylistView
-            playlist={currentViewedPlaylist}
-            playlists={playlists}
-            songs={songs}
+            queue={queue}
             status={status}
-            onSelectPlaylist={handleSelectPlaylist}
-            onCreatePlaylist={handleCreatePlaylist}
-            onRenamePlaylist={handleRenamePlaylist}
-            onActivatePlaylist={handleActivatePlaylist}
-            onClosePlaylist={handleClosePlaylist}
-            onRemoveSong={handleRemoveSong}
-            onClearPlaylist={handleClearPlaylist}
-            onRefresh={handleRefreshPlaylist}
+            onRefresh={async () => {
+              try {
+                setQueue(await api.getQueue());
+              } catch {}
+            }}
           />
         )}
-        {currentTab === 'library' && (
-          <LibraryView
-            activePlaylistId={currentViewedPlaylist?.id || activePlaylist?.id}
-            playlists={playlists}
-          />
-        )}
-        {currentTab === 'search' && (
-          <SearchView
-            activePlaylistId={currentViewedPlaylist?.id || activePlaylist?.id}
-            playlists={playlists}
-          />
-        )}
+        {currentTab === 'library' && <LibraryView />}
+        {currentTab === 'search' && <SearchView />}
         {currentTab === 'system' && (
           <SystemView
             onLogout={async () => {
@@ -407,14 +189,8 @@ export const App: React.FC = () => {
         )}
       </main>
 
-      {/* Bottom Tab Bar */}
-      <TabBar
-        currentTab={currentTab}
-        onTabChange={(tab) => setCurrentTab(tab)}
-        queueCount={songs.length}
-      />
+      <TabBar currentTab={currentTab} onTabChange={setCurrentTab} queueCount={queue.items.length} />
 
-      {/* Authentication Modal - Only shown when server is online and credentials needed */}
       {!isAuthenticated && isServerOnline && (
         <LoginModal
           onSuccess={() => {

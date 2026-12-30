@@ -95,4 +95,9 @@ class LyricsService:
             del self._cache[oldest]
         self._cache[key] = value
 
+    async def close(self) -> None:
+        if self._client is not None and not self._client.is_closed:
+            await self._client.aclose()
+
+
 lyrics_service = LyricsService()

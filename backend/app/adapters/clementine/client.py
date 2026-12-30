@@ -1,12 +1,22 @@
 import asyncio
 import logging
+import urllib.parse
 from typing import Dict, List, Optional, Callable, Any
+from pydantic import BaseModel
 from . import remotecontrolmessages_pb2 as pb
 from .protocol import pack_message, AsyncMessageParser
 from ...models.player import PlayerStatus, TrackMetadata
-from ...models.playlist import PlaylistInfo
 from ...services.audio_meta_service import audio_meta_service
 from ...config import settings
+
+
+class PlaylistInfo(BaseModel):
+    id: int
+    name: str
+    item_count: int = 0
+    active: bool = False
+    closed: bool = False
+    favorite: bool = False
 
 logger = logging.getLogger("clementine_client")
 
@@ -195,8 +205,9 @@ class ClementineClient:
 
         elif msg_type == pb.SET_VOLUME:
             vol = msg.request_set_volume.volume
-            self.status.volume = vol
-            self._notify("volume_changed", vol)
+            if self.status.volume != vol:
+                self.status.volume = vol
+                self._notify("volume_changed", vol)
 
         elif msg_type == pb.PLAY:
             self.status.state = "Playing"
@@ -348,6 +359,8 @@ class ClementineClient:
 
     async def change_song(self, playlist_id: Optional[int], song_index: int):
         target_pl = playlist_id if (playlist_id is not None and playlist_id > 0) else self.active_playlist_id
+        if target_pl != self.active_playlist_id:
+            await self.activate_playlist(target_pl)
         msg = pb.Message(version=23, type=pb.CHANGE_SONG)
         msg.request_change_song.playlist_id = target_pl
         msg.request_change_song.song_index = song_index
@@ -355,18 +368,102 @@ class ClementineClient:
 
     async def insert_urls(self, playlist_id: Optional[int], urls: List[str], position: int = -1, play_now: bool = False, enqueue: bool = False, new_playlist_name: Optional[str] = None):
         target_pl = playlist_id if (playlist_id is not None and playlist_id > 0) else self.active_playlist_id
-        msg = pb.Message(version=23, type=pb.INSERT_URLS)
-        req = msg.request_insert_urls
-        req.playlist_id = target_pl
-        req.urls.extend(urls)
-        req.position = position
-        req.play_now = play_now
-        req.enqueue = enqueue
-        if new_playlist_name:
-            req.new_playlist_name = new_playlist_name
-        await self._send_message(msg)
-        await asyncio.sleep(0.05)
-        await self.request_playlist_songs(target_pl)
+
+        # Case A: Creating a new playlist
+        if new_playlist_name and new_playlist_name.strip():
+            clean_name = new_playlist_name.strip()
+            msg = pb.Message(version=23, type=pb.INSERT_URLS)
+            req = msg.request_insert_urls
+            req.playlist_id = target_pl
+            req.urls.extend(urls)
+            req.position = position
+            req.play_now = False
+            req.enqueue = enqueue
+            req.new_playlist_name = clean_name
+            await self._send_message(msg)
+
+            # Wait for Clementine to register the new playlist
+            new_pl_id = None
+            for _ in range(25):
+                await asyncio.sleep(0.06)
+                for pid, pl in self.playlists.items():
+                    if pl.name == clean_name:
+                        new_pl_id = pid
+                        break
+                if new_pl_id is not None:
+                    break
+                await self.request_playlists()
+
+            if new_pl_id is not None:
+                target_pl = new_pl_id
+                await self.request_playlist_songs(target_pl)
+                if play_now:
+                    await self.activate_playlist(target_pl)
+                    for _ in range(20):
+                        if self.playlist_songs.get(target_pl):
+                            break
+                        await asyncio.sleep(0.06)
+                        await self.request_playlist_songs(target_pl)
+                    await self.change_song(target_pl, 0)
+                    await asyncio.sleep(0.15)
+                    if self.status.state != "Playing":
+                        await self.play()
+            return
+
+        # Case B: Inserting into existing playlist
+        if play_now:
+            # 1. Activate playlist
+            if target_pl != self.active_playlist_id:
+                await self.activate_playlist(target_pl)
+
+            # 2. Check if track already exists in target playlist
+            if urls:
+                target_url_clean = urllib.parse.unquote(urls[0])
+                cached_songs = self.playlist_songs.get(target_pl, [])
+                for idx, s in enumerate(cached_songs):
+                    s_url_clean = urllib.parse.unquote(s.url or s.filename or "")
+                    if target_url_clean in s_url_clean or (s_url_clean and s_url_clean in target_url_clean):
+                        # Track already in playlist! Just play it immediately
+                        await self.change_song(target_pl, idx)
+                        return
+
+            # 3. Not in playlist yet: insert and trigger playback as soon as tagreader finishes
+            old_count = len(self.playlist_songs.get(target_pl, []))
+            msg = pb.Message(version=23, type=pb.INSERT_URLS)
+            req = msg.request_insert_urls
+            req.playlist_id = target_pl
+            req.urls.extend(urls)
+            req.position = position
+            req.play_now = False
+            req.enqueue = enqueue
+            await self._send_message(msg)
+
+            # Wait for track to be added
+            new_idx = old_count
+            for _ in range(25):
+                await asyncio.sleep(0.06)
+                await self.request_playlist_songs(target_pl)
+                current_songs = self.playlist_songs.get(target_pl, [])
+                if len(current_songs) > old_count:
+                    new_idx = position if (0 <= position < len(current_songs)) else (len(current_songs) - 1)
+                    break
+
+            await self.change_song(target_pl, max(0, new_idx))
+            await asyncio.sleep(0.15)
+            if self.status.state != "Playing":
+                await self.play()
+        else:
+            # Normal enqueue or append without immediate play
+            msg = pb.Message(version=23, type=pb.INSERT_URLS)
+            req = msg.request_insert_urls
+            req.playlist_id = target_pl
+            req.urls.extend(urls)
+            req.position = position
+            req.play_now = False
+            req.enqueue = enqueue
+            await self._send_message(msg)
+            await asyncio.sleep(0.06)
+            await self.request_playlist_songs(target_pl)
 
     async def remove_songs(self, playlist_id: Optional[int], song_indices: List[int]):
         target_pl = playlist_id if (playlist_id is not None and playlist_id > 0) else self.active_playlist_id

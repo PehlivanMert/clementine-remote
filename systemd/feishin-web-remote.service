@@ -1,0 +1,17 @@
+[Unit]
+Description=Feishin Web Remote Backend (Silent, No Browser Auto-Open)
+Documentation=https://github.com/jeffvli/feishin
+After=network.target sound.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/mert/clementine-web-remote
+ExecStart=/home/mert/clementine-web-remote/backend/venv/bin/python3 -m uvicorn backend.app.main:app --host 0.0.0.0 --port 8000
+Restart=always
+RestartSec=3
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONPATH=/home/mert/clementine-web-remote
+Environment=AUTO_OPEN_BROWSER=false
+
+[Install]
+WantedBy=default.target

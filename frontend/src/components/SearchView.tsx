@@ -1,124 +1,59 @@
 import React, { useState, useEffect } from 'react';
-import { Search, X, Plus, User, Disc, Music } from 'lucide-react';
-import { SearchResults, TrackMetadata, PlaylistInfo } from '../types';
+import { Search, X, Plus, Play, Disc, Music, Radio, ListMusic, Shuffle, Check } from 'lucide-react';
+import { SearchResults, TrackMetadata, PlayType } from '../types';
 import { api, getApiUrl } from '../api';
 
-interface SearchViewProps {
-  activePlaylistId?: number;
-  playlists?: PlaylistInfo[];
-}
-
-const FORMAT_OPTIONS = [
-  { id: 'ALL', label: 'Tümü' },
-  { id: 'FLAC', label: 'FLAC' },
-  { id: 'MP3', label: 'MP3' },
-  { id: 'HIRES', label: 'Hi-Res' },
-];
-
-export const SearchView: React.FC<SearchViewProps> = ({ activePlaylistId = 1, playlists = [] }) => {
+export const SearchView: React.FC = () => {
   const [query, setQuery] = useState('');
-  const [formatFilter, setFormatFilter] = useState('ALL');
-  const [targetPlId, setTargetPlId] = useState<number>(activePlaylistId);
   const [results, setResults] = useState<SearchResults | null>(null);
   const [loading, setLoading] = useState(false);
+  const [feedback, setFeedback] = useState<string | null>(null);
 
-  useEffect(() => {
-    setTargetPlId(activePlaylistId);
-  }, [activePlaylistId]);
+  const flash = (msg: string) => {
+    setFeedback(msg);
+    setTimeout(() => setFeedback(null), 2600);
+  };
 
   useEffect(() => {
     if (!query.trim()) {
       setResults(null);
       return;
     }
-
     const timer = setTimeout(async () => {
       setLoading(true);
       try {
-        const fmt = formatFilter === 'ALL' ? undefined : formatFilter;
-        const data = await api.search(query, fmt);
-        setResults(data);
+        setResults(await api.search(query.trim(), 25));
       } catch (e) {
-        console.error(e);
+        console.error('Search error:', e);
       } finally {
         setLoading(false);
       }
-    }, 250); // 250ms debounce
-
+    }, 300);
     return () => clearTimeout(timer);
-  }, [query, formatFilter]);
+  }, [query]);
 
-  const handlePlayTrack = async (track: TrackMetadata) => {
-    if (!track.url) return;
-    await api.insertUrls(targetPlId, [track.url], true, false);
-  };
-
-  const handleEnqueueTrack = async (e: React.MouseEvent, track: TrackMetadata) => {
-    e.stopPropagation();
-    if (!track.url) return;
-    await api.insertUrls(targetPlId, [track.url], false, true);
-  };
-
-  const renderFormatBadge = (track: TrackMetadata) => {
-    const fmt = track.audio_format?.toUpperCase();
-    if (!fmt) return null;
-
-    if (track.is_hi_res) {
-      return (
-        <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40">
-          HI-RES
-        </span>
-      );
-    }
-    if (fmt === 'FLAC') {
-      return (
-        <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
-          FLAC
-        </span>
-      );
-    }
-    if (fmt === 'MP3') {
-      return (
-        <span className="px-1.5 py-0.5 rounded text-[9px] font-mono bg-white/10 text-neutral-400 border border-white/10">
-          MP3
-        </span>
-      );
-    }
-    return (
-      <span className="px-1.5 py-0.5 rounded text-[9px] font-mono bg-white/5 text-neutral-400 border border-white/10">
-        {fmt}
-      </span>
-    );
+  const handlePlayTrack = async (trk: TrackMetadata, playType: PlayType) => {
+    if (!trk.id) return;
+    await api.playTrack(trk.id, playType);
+    flash(`"${trk.title}" (${playType})`);
   };
 
   return (
-    <div className="max-w-md landscape:max-w-3xl mx-auto px-4 py-4 w-full pb-10">
-      {/* Target Playlist Selector Bar if multiple playlists */}
-      {playlists.length > 1 && (
-        <div className="flex items-center justify-between mb-3 px-1 text-xs text-neutral-400">
-          <span>Add tracks to:</span>
-          <select
-            value={targetPlId}
-            onChange={(e) => setTargetPlId(Number(e.target.value))}
-            className="bg-white/5 border border-white/10 rounded-lg text-xs text-amber-300 py-1 px-2 focus:outline-none focus:border-amber-500/50"
-          >
-            {playlists.map((pl) => (
-              <option key={pl.id} value={pl.id} className="bg-hifi-800 text-white">
-                {pl.name} {pl.active ? '★' : ''}
-              </option>
-            ))}
-          </select>
+    <div className="max-w-md landscape:max-w-3xl mx-auto px-4 py-4 w-full pb-20">
+      {feedback && (
+        <div className="mb-3 px-3 py-2 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-300 text-xs flex items-center space-x-2">
+          <Check className="w-3.5 h-3.5 flex-shrink-0" />
+          <span className="truncate">{feedback}</span>
         </div>
       )}
 
-      {/* Search Input Bar */}
-      <div className="relative mb-3">
+      <div className="relative mb-5">
         <Search className="w-4 h-4 text-neutral-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
         <input
           type="text"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search songs, artists, albums..."
+          placeholder="Feishin'de parça, albüm, liste veya radyo ara..."
           className="w-full bg-white/5 border border-white/10 rounded-xl pl-10 pr-9 py-2.5 text-sm text-white placeholder-neutral-500 focus:outline-none focus:border-amber-500 transition"
           autoFocus
         />
@@ -132,188 +67,146 @@ export const SearchView: React.FC<SearchViewProps> = ({ activePlaylistId = 1, pl
         )}
       </div>
 
-      {/* Format Filter Pills (FLAC / MP3 / Hi-Res / All) */}
-      <div className="flex items-center space-x-1.5 mb-5 overflow-x-auto no-scrollbar py-0.5">
-        {FORMAT_OPTIONS.map((opt) => (
-          <button
-            key={opt.id}
-            onClick={() => setFormatFilter(opt.id)}
-            className={`px-3 py-1 rounded-full text-xs font-medium transition cursor-pointer select-none whitespace-nowrap active:scale-95 ${
-              formatFilter === opt.id
-                ? 'bg-amber-500 text-black font-semibold shadow-md shadow-amber-500/20'
-                : 'bg-white/5 hover:bg-white/10 text-neutral-400 hover:text-white border border-white/5'
-            }`}
-          >
-            {opt.label}
-          </button>
-        ))}
-      </div>
-
       {loading ? (
-        <div className="text-center py-16 text-xs text-neutral-400">Searching library...</div>
+        <div className="text-center py-16 text-xs text-neutral-400">Feishin aranıyor...</div>
       ) : results ? (
         <div className="space-y-6">
-          {/* Artists */}
-          {results.artists.length > 0 && (
+          {results.tracks.length > 0 && (
             <div>
-              <h3 className="text-xs uppercase tracking-wider font-bold text-neutral-400 mb-2">Artists</h3>
-              <div className="space-y-1">
-                {results.artists.map((artist) => (
+              <h3 className="text-xs uppercase tracking-wider font-bold text-neutral-400 mb-2">Parçalar</h3>
+              <div className="space-y-1.5">
+                {results.tracks.map((trk) => (
                   <div
-                    key={artist.name}
-                    className="flex items-center justify-between p-2 rounded-xl bg-white/[0.02] border border-white/5"
+                    key={trk.id}
+                    onClick={() => handlePlayTrack(trk, 'now')}
+                    className="flex items-center justify-between p-2.5 rounded-xl bg-white/[0.02] border border-white/5 hover:bg-white/[0.06] cursor-pointer transition gap-2"
                   >
-                    <div className="flex items-center space-x-3 overflow-hidden pr-2">
-                      <div className="w-8 h-8 rounded-full bg-hifi-800 flex items-center justify-center flex-shrink-0">
-                        <User className="w-4 h-4 text-amber-500" />
+                    <div className="flex items-center space-x-3 min-w-0 flex-1">
+                      <div className="w-9 h-9 rounded-lg bg-hifi-800 border border-white/10 overflow-hidden flex-shrink-0 flex items-center justify-center">
+                        {trk.art_url ? (
+                          <img src={getApiUrl(trk.art_url)} alt="" className="w-full h-full object-cover" loading="lazy" />
+                        ) : (
+                          <Music className="w-4 h-4 text-neutral-500" />
+                        )}
                       </div>
-                      <span className="text-sm font-semibold text-white truncate">{artist.name}</span>
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-white truncate">{trk.title}</p>
+                        <p className="text-xs text-neutral-400 truncate">{trk.artist}{trk.album ? ` • ${trk.album}` : ''}</p>
+                      </div>
                     </div>
-                    {artist.formats && artist.formats.length > 0 && (
-                      <div className="flex items-center space-x-1 flex-shrink-0">
-                        {artist.formats.map((f) => (
-                          <span
-                            key={f}
-                            className={`px-1.5 py-0.5 rounded text-[8px] font-mono font-semibold ${
-                              f === 'FLAC'
-                                ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30'
-                                : 'bg-white/5 text-neutral-400 border border-white/10'
-                            }`}
-                          >
-                            {f}
-                          </span>
-                        ))}
-                      </div>
-                    )}
+                    <div className="flex items-center space-x-1 flex-shrink-0">
+                      <button
+                        onClick={(e) => { e.stopPropagation(); handlePlayTrack(trk, 'next'); }}
+                        className="px-1.5 py-1 rounded bg-white/5 hover:bg-white/15 text-[10px] text-neutral-300"
+                        title="Sonraki"
+                      >
+                        Sonraki
+                      </button>
+                      <button
+                        onClick={(e) => { e.stopPropagation(); handlePlayTrack(trk, 'last'); }}
+                        className="p-1.5 rounded-lg hover:bg-amber-500/20 text-neutral-400 hover:text-amber-300"
+                        title="Sıra sonuna ekle"
+                      >
+                        <Plus className="w-4 h-4" />
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
             </div>
           )}
 
-          {/* Albums */}
           {results.albums.length > 0 && (
             <div>
-              <h3 className="text-xs uppercase tracking-wider font-bold text-neutral-400 mb-2">Albums</h3>
+              <h3 className="text-xs uppercase tracking-wider font-bold text-neutral-400 mb-2">Albümler</h3>
               <div className="grid grid-cols-2 gap-2">
-                {results.albums.map((album) => {
-                  const coverSrc = album.sample_track_url
-                    ? getApiUrl(`/api/artwork/file?path=${encodeURIComponent(album.sample_track_url)}&thumb=true`)
-                    : null;
-
-                  return (
-                    <div
-                      key={`${album.artist}-${album.name}`}
-                      className="p-2 rounded-xl bg-white/[0.02] border border-white/5 flex items-center space-x-2.5 relative"
-                    >
-                      <div className="w-9 h-9 rounded-lg bg-hifi-800 border border-white/10 overflow-hidden flex items-center justify-center flex-shrink-0 relative">
-                        {coverSrc ? (
-                          <img
-                            src={coverSrc}
-                            alt=""
-                            className="w-full h-full object-cover"
-                            onError={(e) => {
-                              (e.target as HTMLElement).style.display = 'none';
-                            }}
-                          />
-                        ) : (
-                          <Disc className="w-5 h-5 text-neutral-500" />
-                        )}
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <p className="text-xs font-semibold text-white truncate">{album.name}</p>
-                        <p className="text-[10px] text-neutral-400 truncate">{album.artist}</p>
-                        {album.formats && album.formats.length > 0 && (
-                          <div className="flex items-center space-x-1 mt-0.5">
-                            {album.formats.map((f) => (
-                              <span
-                                key={f}
-                                className={`px-1 py-0.2 rounded text-[7px] font-mono font-semibold ${
-                                  f === 'FLAC'
-                                    ? 'text-cyan-300'
-                                    : 'text-neutral-400'
-                                }`}
-                              >
-                                {f}
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                      </div>
+                {results.albums.map((alb) => (
+                  <div
+                    key={alb.id}
+                    onClick={async () => { await api.playAlbum(alb.id, 'now'); flash(`Albüm: ${alb.name}`); }}
+                    className="p-2.5 rounded-xl bg-white/[0.02] border border-white/5 hover:border-amber-500/30 cursor-pointer flex items-center space-x-2.5"
+                  >
+                    <div className="w-10 h-10 rounded-lg bg-hifi-800 border border-white/10 overflow-hidden flex-shrink-0 flex items-center justify-center">
+                      {alb.art_url ? (
+                        <img src={getApiUrl(alb.art_url)} alt="" className="w-full h-full object-cover" />
+                      ) : (
+                        <Disc className="w-5 h-5 text-neutral-500" />
+                      )}
                     </div>
-                  );
-                })}
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-semibold text-white truncate">{alb.name}</p>
+                      <p className="text-[10px] text-neutral-400 truncate">{alb.artist}</p>
+                    </div>
+                  </div>
+                ))}
               </div>
             </div>
           )}
 
-          {/* Tracks */}
-          {results.tracks.length > 0 && (
+          {results.playlists.length > 0 && (
             <div>
-              <h3 className="text-xs uppercase tracking-wider font-bold text-neutral-400 mb-2">Songs</h3>
-              <div className="space-y-1">
-                {results.tracks.map((track) => {
-                  const artSrc = (track.filename || track.url)
-                    ? getApiUrl(`/api/artwork/file?path=${encodeURIComponent(track.url || track.filename || '')}&thumb=true`)
-                    : null;
-
-                  return (
-                    <div
-                      key={track.url || track.id}
-                      onClick={() => handlePlayTrack(track)}
-                      className="group flex items-center justify-between p-2.5 rounded-xl bg-white/[0.02] border border-white/5 hover:bg-white/[0.06] cursor-pointer transition text-neutral-200"
-                    >
-                      <div className="flex items-center space-x-3 min-w-0 flex-1 pr-2">
-                        <div className="w-9 h-9 rounded-lg bg-hifi-800 border border-white/10 overflow-hidden flex items-center justify-center flex-shrink-0">
-                          {artSrc ? (
-                            <img
-                              src={artSrc}
-                              alt=""
-                              className="w-full h-full object-cover"
-                              loading="lazy"
-                              onError={(e) => {
-                                (e.target as HTMLElement).style.display = 'none';
-                              }}
-                            />
-                          ) : (
-                            <Music className="w-4 h-4 text-neutral-500" />
-                          )}
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <p className="text-sm font-medium truncate text-white">{track.title}</p>
-                          <p className="text-xs text-neutral-400 truncate">
-                            {track.artist} {track.album ? `• ${track.album}` : ''}
-                          </p>
-                        </div>
-                      </div>
-                      <div className="flex items-center space-x-2 flex-shrink-0">
-                        {renderFormatBadge(track)}
-                        <span className="text-xs font-mono text-neutral-400">{track.pretty_length}</span>
-                        <button
-                          onClick={(e) => handleEnqueueTrack(e, track)}
-                          className="p-1.5 rounded-lg hover:bg-white/10 text-neutral-400 hover:text-white transition"
-                          title="Add to queue"
-                          aria-label={`Queue ${track.title}`}
-                        >
-                          <Plus className="w-4 h-4" />
-                        </button>
+              <h3 className="text-xs uppercase tracking-wider font-bold text-neutral-400 mb-2">Çalma Listeleri</h3>
+              <div className="space-y-1.5">
+                {results.playlists.map((pl) => (
+                  <div
+                    key={pl.id}
+                    className="flex items-center justify-between p-2.5 rounded-xl bg-white/[0.02] border border-white/5 gap-2"
+                  >
+                    <div className="flex items-center space-x-2.5 min-w-0">
+                      <ListMusic className="w-4 h-4 text-amber-400 flex-shrink-0" />
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-white truncate">{pl.name}</p>
+                        <p className="text-[10px] text-neutral-400">{pl.song_count} parça</p>
                       </div>
                     </div>
-                  );
-                })}
+                    <div className="flex items-center space-x-1">
+                      <button
+                        onClick={async () => { await api.playPlaylist(pl.id, 'now'); flash(`Liste: ${pl.name}`); }}
+                        className="p-1.5 rounded-lg bg-amber-500/15 text-amber-400"
+                      >
+                        <Play className="w-3.5 h-3.5 fill-current" />
+                      </button>
+                      <button
+                        onClick={async () => { await api.playPlaylist(pl.id, 'shuffle'); flash(`Karışık: ${pl.name}`); }}
+                        className="p-1.5 rounded-lg bg-white/5 text-neutral-300"
+                      >
+                        <Shuffle className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
               </div>
             </div>
           )}
 
-          {results.artists.length === 0 && results.albums.length === 0 && results.tracks.length === 0 && (
-            <div className="text-center py-16 text-xs text-neutral-500">
-              No matching tracks, albums, or artists found for "{query}"
+          {results.radios.length > 0 && (
+            <div>
+              <h3 className="text-xs uppercase tracking-wider font-bold text-neutral-400 mb-2">Radyo</h3>
+              <div className="space-y-1.5">
+                {results.radios.map((r) => (
+                  <div
+                    key={r.id}
+                    onClick={async () => { await api.playRadio(r.id); flash(`Radyo: ${r.name}`); }}
+                    className="flex items-center justify-between p-2.5 rounded-xl bg-white/[0.02] border border-white/5 hover:border-cyan-500/40 cursor-pointer"
+                  >
+                    <div className="flex items-center space-x-2.5 min-w-0">
+                      <Radio className="w-4 h-4 text-cyan-400 flex-shrink-0" />
+                      <span className="text-xs font-semibold text-white truncate">{r.name}</span>
+                    </div>
+                    <Play className="w-3.5 h-3.5 text-cyan-400 fill-cyan-400" />
+                  </div>
+                ))}
+              </div>
             </div>
+          )}
+
+          {!results.tracks.length && !results.albums.length && !results.playlists.length && !results.radios.length && (
+            <div className="text-center py-16 text-xs text-neutral-500">"{query}" için sonuç bulunamadı.</div>
           )}
         </div>
       ) : (
         <div className="text-center py-20 text-neutral-500 text-xs">
-          Type to search your Clementine library
+          Canlı Feishin & Navidrome arşivinde aramak için yukarıya yazın
         </div>
       )}
     </div>

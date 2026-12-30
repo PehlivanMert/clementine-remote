@@ -1,102 +1,135 @@
-from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException
-from ..adapters.clementine.client import clementine_client
+from fastapi import APIRouter, Depends, HTTPException, Query
+from ..adapters.feishin.client import feishin_client
 from ..models.playlist import (
-    PlaylistInfo, ChangeSongRequest, InsertUrlsRequest, RemoveSongsRequest,
-    ClearPlaylistRequest, UpdatePlaylistRequest, CreatePlaylistRequest,
-    RenamePlaylistRequest, ActivatePlaylistRequest, ClosePlaylistRequest
+    AddToPlaylistRequest,
+    PlayByIdRequest,
+    PlayRadioRequest,
+    QueueJumpRequest,
+    QueueRemoveRequest,
+    QueueReorderRequest,
+    QueueState,
 )
-from ..models.player import TrackMetadata
 from ..security import require_auth
 
 router = APIRouter(prefix="/api/playlist", tags=["playlist"])
+queue_router = APIRouter(prefix="/api/queue", tags=["queue"])
+radio_router = APIRouter(prefix="/api/radio", tags=["radio"])
 
-@router.get("/", response_model=List[PlaylistInfo])
-async def get_playlists(auth: bool = Depends(require_auth)):
-    if not clementine_client.playlists:
-        await clementine_client.request_playlists()
-    return list(clementine_client.playlists.values())
 
-@router.get("/{playlist_id}/songs", response_model=List[TrackMetadata])
-async def get_playlist_songs(playlist_id: int, refresh: bool = False, auth: bool = Depends(require_auth)):
-    if playlist_id in clementine_client.playlists and clementine_client.playlists[playlist_id].item_count == 0:
-        clementine_client.playlist_songs[playlist_id] = []
-        return []
+def _conn_err(e: Exception):
+    if isinstance(e, ConnectionError):
+        raise HTTPException(status_code=503, detail="Feishin is not connected")
+    if isinstance(e, TimeoutError):
+        raise HTTPException(status_code=504, detail="Feishin timed out")
+    raise HTTPException(status_code=502, detail=str(e))
 
-    needs_fetch = refresh or (playlist_id not in clementine_client.playlist_songs)
-    if not needs_fetch and playlist_id in clementine_client.playlists:
-        expected_count = clementine_client.playlists[playlist_id].item_count
-        cached_count = len(clementine_client.playlist_songs.get(playlist_id, []))
-        if expected_count != cached_count:
-            needs_fetch = True
 
-    if needs_fetch:
-        songs = await clementine_client.request_playlist_songs(playlist_id, wait_response=True, timeout=2.5)
-        return songs
-    return clementine_client.playlist_songs.get(playlist_id, [])
+@router.get("/")
+async def get_playlists(
+    start_index: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=200),
+    q: str = Query(""),
+    auth: bool = Depends(require_auth),
+):
+    try:
+        return await feishin_client.get_playlists(start_index=start_index, limit=limit, search_term=q)
+    except Exception as e:
+        _conn_err(e)
 
-@router.post("/change_song")
-async def change_song(req: ChangeSongRequest, auth: bool = Depends(require_auth)):
-    target_id = req.playlist_id if req.playlist_id and req.playlist_id > 0 else clementine_client.active_playlist_id
-    await clementine_client.change_song(target_id, req.song_index)
-    return {"status": "ok", "playlist_id": target_id, "song_index": req.song_index}
 
-@router.post("/insert")
-async def insert_urls(req: InsertUrlsRequest, auth: bool = Depends(require_auth)):
-    target_id = req.playlist_id if req.playlist_id and req.playlist_id > 0 else clementine_client.active_playlist_id
-    await clementine_client.insert_urls(
-        playlist_id=target_id,
-        urls=req.urls,
-        position=req.position,
-        play_now=req.play_now,
-        enqueue=req.enqueue,
-        new_playlist_name=req.new_playlist_name
-    )
-    return {"status": "ok", "playlist_id": target_id, "inserted_count": len(req.urls)}
+@router.post("/play")
+async def play_playlist(req: PlayByIdRequest, auth: bool = Depends(require_auth)):
+    try:
+        ack = await feishin_client.play_playlist(req.id, play_type=req.play_type)
+        if ack.get("error"):
+            raise HTTPException(status_code=502, detail=str(ack["error"]))
+        return {"status": "ok", "id": req.id, "play_type": req.play_type}
+    except HTTPException:
+        raise
+    except Exception as e:
+        _conn_err(e)
 
-@router.post("/remove")
-async def remove_songs(req: RemoveSongsRequest, auth: bool = Depends(require_auth)):
-    target_id = req.playlist_id if req.playlist_id and req.playlist_id > 0 else clementine_client.active_playlist_id
-    await clementine_client.remove_songs(target_id, req.song_indices)
-    return {"status": "ok", "playlist_id": target_id, "removed_count": len(req.song_indices)}
 
-@router.post("/clear")
-async def clear_playlist(req: ClearPlaylistRequest, auth: bool = Depends(require_auth)):
-    target_id = req.playlist_id if req.playlist_id and req.playlist_id > 0 else clementine_client.active_playlist_id
-    await clementine_client.clear_playlist(target_id)
-    return {"status": "ok", "playlist_id": target_id, "message": "Playlist cleared"}
+@router.post("/add_song")
+async def add_song_to_playlist(req: AddToPlaylistRequest, auth: bool = Depends(require_auth)):
+    try:
+        ack = await feishin_client.add_to_playlist(req.playlist_id, req.song_id)
+        if ack.get("error"):
+            raise HTTPException(status_code=502, detail=str(ack["error"]))
+        return {"status": "ok", "playlist_id": req.playlist_id, "song_id": req.song_id}
+    except HTTPException:
+        raise
+    except Exception as e:
+        _conn_err(e)
 
-@router.post("/create")
-async def create_playlist(req: CreatePlaylistRequest, auth: bool = Depends(require_auth)):
-    if not req.name.strip():
-        raise HTTPException(status_code=400, detail="Playlist name cannot be empty")
-    await clementine_client.create_playlist(req.name.strip())
-    return {"status": "ok", "name": req.name.strip()}
 
-@router.post("/rename")
-async def rename_playlist(req: RenamePlaylistRequest, auth: bool = Depends(require_auth)):
-    if not req.name.strip():
-        raise HTTPException(status_code=400, detail="Playlist name cannot be empty")
-    await clementine_client.rename_playlist(req.playlist_id, req.name.strip())
-    return {"status": "ok", "playlist_id": req.playlist_id, "name": req.name.strip()}
+# --- Live Queue ---
+@queue_router.get("", response_model=QueueState)
+@queue_router.get("/", response_model=QueueState)
+async def get_queue(auth: bool = Depends(require_auth)):
+    return feishin_client.queue_state
 
-@router.post("/{playlist_id}/activate")
-async def activate_playlist(playlist_id: int, auth: bool = Depends(require_auth)):
-    await clementine_client.activate_playlist(playlist_id)
-    return {"status": "ok", "active_playlist_id": playlist_id}
 
-@router.post("/{playlist_id}/close")
-async def close_playlist(playlist_id: int, auth: bool = Depends(require_auth)):
-    await clementine_client.close_playlist(playlist_id)
-    return {"status": "ok", "closed_playlist_id": playlist_id}
+@queue_router.post("/jump")
+async def queue_jump(req: QueueJumpRequest, auth: bool = Depends(require_auth)):
+    try:
+        await feishin_client.queue_jump(req.unique_id)
+        return {"status": "ok", "unique_id": req.unique_id}
+    except Exception as e:
+        _conn_err(e)
 
-@router.post("/update")
-async def update_playlist(req: UpdatePlaylistRequest, auth: bool = Depends(require_auth)):
-    target_id = req.playlist_id if req.playlist_id and req.playlist_id > 0 else clementine_client.active_playlist_id
-    await clementine_client.update_playlist(
-        playlist_id=target_id,
-        new_name=req.new_playlist_name,
-        clear_playlist=req.clear_playlist,
-        create_new_playlist=req.create_new_playlist
-    )
-    return {"status": "ok", "playlist_id": target_id}
+
+@queue_router.post("/remove")
+async def queue_remove(req: QueueRemoveRequest, auth: bool = Depends(require_auth)):
+    try:
+        await feishin_client.remove_from_queue(req.unique_id)
+        return {"status": "ok", "unique_id": req.unique_id}
+    except Exception as e:
+        _conn_err(e)
+
+
+@queue_router.post("/reorder")
+async def queue_reorder(req: QueueReorderRequest, auth: bool = Depends(require_auth)):
+    try:
+        await feishin_client.reorder_queue(req.unique_id, req.target_unique_id, edge=req.edge)
+        return {"status": "ok"}
+    except Exception as e:
+        _conn_err(e)
+
+
+@queue_router.post("/clear")
+async def queue_clear(auth: bool = Depends(require_auth)):
+    try:
+        ack = await feishin_client.clear_queue()
+        if ack.get("error"):
+            raise HTTPException(status_code=502, detail=str(ack["error"]))
+        return {"status": "ok"}
+    except HTTPException:
+        raise
+    except Exception as e:
+        _conn_err(e)
+
+
+# --- Radio ---
+@radio_router.get("")
+@radio_router.get("/")
+async def get_radios(
+    start_index: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=200),
+    q: str = Query(""),
+    auth: bool = Depends(require_auth),
+):
+    try:
+        res = await feishin_client.get_radios(start_index=start_index, limit=limit, search_term=q)
+        return {**res, "status": feishin_client.radio_status}
+    except Exception as e:
+        _conn_err(e)
+
+
+@radio_router.post("/play")
+async def play_radio(req: PlayRadioRequest, auth: bool = Depends(require_auth)):
+    try:
+        await feishin_client.play_radio(req.id)
+        return {"status": "ok", "id": req.id}
+    except Exception as e:
+        _conn_err(e)

@@ -1,17 +1,22 @@
-import os
 import json
-import socket
 import subprocess
-from pathlib import Path
-from typing import List, Optional
+from typing import List
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+
+CORS_ORIGIN_REGEX = (
+    r"^(https?://(localhost|127\.0\.0\.1"
+    r"|10\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
+    r"|172\.(1[6-9]|2\d|3[01])\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
+    r"|192\.168\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
+    r")(:\d{1,5})?|https://(clementine|feishin)\.mertpehlivan\.co\.uk)\Z"
+)
+
+_WEAK_JWT_SECRETS = {"", "feishin-web-remote-change-me", "changeme", "secret"}
+
+
 def detect_lan_ip() -> str:
-    """Detect the active physical LAN IPv4 address (e.g. Wi-Fi 172.20.5.94).
-    
-    Explicitly filters out loopback, Docker bridges, and VPN tunnels (e.g. CloudflareWARP)
-    to ensure the iPhone on the local Wi-Fi router connects to the reachable LAN interface.
-    """
+    """Detect the active physical LAN IPv4 address (e.g. Wi-Fi 172.20.5.94)."""
     try:
         out = subprocess.check_output(["ip", "-j", "addr", "show"], text=True, timeout=2.0)
         interfaces = json.loads(out)
@@ -21,18 +26,13 @@ def detect_lan_ip() -> str:
             flags = iface.get("flags", [])
             if "UP" not in flags or "LOOPBACK" in flags:
                 continue
-            # Ignore container, virtual bridge and VPN tunnel interfaces
             if ifname.startswith(("docker", "br-", "virbr", "veth", "tun", "tap", "wg", "Cloudflare", "tailscale")):
                 continue
             for addr in iface.get("addr_info", []):
                 if addr.get("family") == "inet":
                     ip = addr.get("local")
                     if ip and not ip.startswith("127."):
-                        priority = 0
-                        if ifname.startswith(("wl", "wlan", "wifi")):
-                            priority = 2  # Wireless preferred for iPhone remote
-                        elif ifname.startswith(("en", "eth")):
-                            priority = 1  # Wired ethernet
+                        priority = 2 if ifname.startswith(("wl", "wlan", "wifi")) else (1 if ifname.startswith(("en", "eth")) else 0)
                         candidates.append((priority, ip, ifname))
         if candidates:
             candidates.sort(key=lambda x: x[0], reverse=True)
@@ -40,7 +40,6 @@ def detect_lan_ip() -> str:
     except Exception:
         pass
 
-    # Secondary fallback via routing table
     try:
         out = subprocess.check_output(["ip", "route", "show", "default"], text=True, timeout=2.0)
         for line in out.splitlines():
@@ -49,59 +48,74 @@ def detect_lan_ip() -> str:
                 src_idx = parts.index("src")
                 if src_idx + 1 < len(parts):
                     cand = parts[src_idx + 1]
-                    if not cand.startswith("172.16.0."):  # Skip CloudflareWARP
+                    if not cand.startswith("172.16.0."):
                         return cand
     except Exception:
         pass
 
     return "172.20.5.94"
 
+
 DETECTED_LAN_IP = detect_lan_ip()
 
-class Settings(BaseSettings):
-    PROJECT_NAME: str = "Clementine Web Remote"
-    VERSION: str = "1.0.0"
 
-    # Clementine TCP connection
-    CLEMENTINE_HOST: str = "172.20.5.94"
-    CLEMENTINE_FALLBACK_HOST: str = "::1"
-    CLEMENTINE_PORT: int = 5500
-    CLEMENTINE_AUTH_CODE: int = 77954
+class Settings(BaseSettings):
+    PROJECT_NAME: str = "Feishin Web Remote"
+    VERSION: str = "2.0.0"
+
+    # Feishin WebSocket Remote Control Server (Settings -> Window -> Remote)
+    FEISHIN_HOST: str = "127.0.0.1"
+    FEISHIN_PORT: int = 4333
+    FEISHIN_USERNAME: str = ""
+    FEISHIN_PASSWORD: str = ""
+    FEISHIN_VERSION: str = "1.17.0"
 
     # Web Remote Server
     SERVER_HOST: str = "0.0.0.0"
     SERVER_PORT: int = 8000
     LAN_IP: str = DETECTED_LAN_IP
+    PUBLIC_URL: str = "https://clementine.mertpehlivan.co.uk"
 
-    # Web Security & Authentication
-    WEB_PASSWORD: str = "clementine"
-    JWT_SECRET: str = "c13m3nt1n3-w3b-r3m0t3-s3cr3t-k3y-2026"
+    # Web Security & Authentication (no hardcoded fallbacks; fail closed if unset)
+    WEB_PASSWORD: str = ""
+    JWT_SECRET: str = ""
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 30  # 30 days
+    TOKEN_STATE_FILE: str = "/home/mert/clementine-web-remote/.auth_state.json"
 
     # Storage & Paths
-    CLEMENTINE_DB_PATH: str = "/home/mert/.config/Clementine/clementine.db"
     MUSIC_DIR: str = "/home/mert/Müzik"
-    ARTWORK_CACHE_DIR: str = "/tmp/clementine_art_cache"
+    ARTWORK_CACHE_DIR: str = "/tmp/feishin_art_cache"
     FRONTEND_DIST_DIR: str = "/home/mert/clementine-web-remote/frontend/dist"
 
-    # Browser & Lifecycle Automation
-    AUTO_OPEN_BROWSER: bool = True
-    BROWSER_APP_MODE: bool = True
+    # Never auto-open desktop browser when Feishin runs
+    AUTO_OPEN_BROWSER: bool = False
+    BROWSER_APP_MODE: bool = False
 
-    # Production-safe CORS: Restrict to localhost and local network origins
+    CORS_ORIGIN_REGEX: str = CORS_ORIGIN_REGEX
     CORS_ORIGINS: List[str] = [
         "http://localhost:8000",
         "http://127.0.0.1:8000",
         "http://localhost:5173",
         "http://127.0.0.1:5173",
+        "https://clementine.mertpehlivan.co.uk",
+        "https://feishin.mertpehlivan.co.uk",
         f"http://{DETECTED_LAN_IP}:8000",
         f"http://{DETECTED_LAN_IP}:5173",
     ]
 
     model_config = SettingsConfigDict(
-        env_file=".env",
-        extra="ignore"
+        env_file="/home/mert/clementine-web-remote/.env",
+        extra="ignore",
     )
 
+    def validate_required_secrets(self) -> None:
+        if not self.WEB_PASSWORD or not self.WEB_PASSWORD.strip():
+            raise RuntimeError("WEB_PASSWORD must be configured in environment or .env")
+        jwt_val = (self.JWT_SECRET or "").strip()
+        if jwt_val in _WEAK_JWT_SECRETS or len(jwt_val) < 32:
+            raise RuntimeError("JWT_SECRET must be configured with a strong secret (>=32 chars)")
+
+
 settings = Settings()
+settings.validate_required_secrets()

@@ -13,12 +13,17 @@ vi.mock('../api', () => ({
     seek: vi.fn(),
     setShuffle: vi.fn(),
     setRepeat: vi.fn(),
+    setFavorite: vi.fn(),
+    setRating: vi.fn(),
+    startTrackRadio: vi.fn(),
   },
+  getApiUrl: (url: string) => url,
 }));
 
 const mockStatus: PlayerStatus = {
   state: 'Playing',
   current_track: {
+    id: 'song-1',
     index: 0,
     title: 'Comfortably Numb',
     artist: 'Pink Floyd',
@@ -26,90 +31,47 @@ const mockStatus: PlayerStatus = {
     length: 382,
     pretty_length: '6:22',
     is_local: true,
+    user_favorite: false,
+    user_rating: 3,
   },
   position: 120,
   duration: 382,
   volume: 70,
   repeat_mode: 0,
+  repeat_label: 'none',
   shuffle_mode: 0,
-  clementine_connected: true,
-  clementine_version: 'Clementine 1.4 rc2',
+  shuffle: false,
+  feishin_connected: true,
+  feishin_version: '1.17.0',
 };
 
-describe('NowPlaying Component', () => {
-  it('renders track metadata and playback state', () => {
+describe('NowPlaying Component (Feishin)', () => {
+  it('renders track metadata, favorite, stars, and playback state', () => {
     render(<NowPlaying status={mockStatus} />);
-
     expect(screen.getByText('Comfortably Numb')).toBeInTheDocument();
     expect(screen.getByText('Pink Floyd')).toBeInTheDocument();
     expect(screen.getByText('The Wall')).toBeInTheDocument();
-    expect(screen.getByText('2:00')).toBeInTheDocument(); // 120s
-    expect(screen.getByText('6:22')).toBeInTheDocument(); // 382s
+    expect(screen.getByText('2:00')).toBeInTheDocument();
+    expect(screen.getByText('6:22')).toBeInTheDocument();
+    expect(screen.getByLabelText('Favori')).toBeInTheDocument();
+    expect(screen.getByLabelText('5 yıldız ver')).toBeInTheDocument();
   });
 
-  it('triggers play/pause on hero button click', () => {
+  it('triggers play/pause, favorite, rating, and volume controls', () => {
     render(<NowPlaying status={mockStatus} />);
-
-    const playPauseBtn = screen.getByTitle('Pause');
-    fireEvent.click(playPauseBtn);
+    fireEvent.click(screen.getByTitle('Duraklat'));
     expect(api.playPause).toHaveBeenCalledTimes(1);
-  });
 
-  it('handles volume step controls up and down', () => {
-    render(<NowPlaying status={mockStatus} />);
+    fireEvent.click(screen.getByLabelText('Favori'));
+    expect(api.setFavorite).toHaveBeenCalledWith(true, 'song-1');
 
-    const volUpBtn = screen.getByTitle('Volume Up');
-    fireEvent.click(volUpBtn);
+    fireEvent.click(screen.getByLabelText('5 yıldız ver'));
+    expect(api.setRating).toHaveBeenCalledWith(5, 'song-1');
+
+    fireEvent.click(screen.getByLabelText('Sesi artır'));
     expect(api.setVolume).toHaveBeenCalledWith(75);
 
-    const volDownBtn = screen.getByTitle('Volume Down');
-    fireEvent.click(volDownBtn);
-    expect(api.setVolume).toHaveBeenCalledWith(65);
-  });
-
-  it('mutes and restores previous volume', () => {
-    render(<NowPlaying status={mockStatus} />);
-
-    const muteBtn = screen.getByTitle('Mute');
-    fireEvent.click(muteBtn);
-    expect(api.setVolume).toHaveBeenCalledWith(0);
-  });
-
-  it('commits seek position on pointer up', () => {
-    render(<NowPlaying status={mockStatus} />);
-
-    const rangeInput = screen.getByRole('slider', { name: /volume slider/i });
-    expect(rangeInput).toBeInTheDocument();
-  });
-
-  it('renders responsive 2-column layout and generous volume spacing for mobile', () => {
-    const { container } = render(<NowPlaying status={mockStatus} />);
-
-    const rootWrapper = container.firstChild as HTMLElement;
-    expect(rootWrapper.className).toContain('landscape:flex-row');
-    expect(rootWrapper.className).toContain('landscape:max-w-4xl');
-
-    // Volume container breathing room
-    const volumeSection = container.querySelector('.mb-5');
-    expect(volumeSection).toBeInTheDocument();
-  });
-
-  it('renders modern spacious presets without "Ön Ayar" text and includes ambient glow', () => {
-    render(<NowPlaying status={mockStatus} />);
-
-    // 'Ön Ayar' label should NOT exist
-    expect(screen.queryByText(/ön ayar/i)).not.toBeInTheDocument();
-
-    // The 3 preset buttons must be rendered and functional
-    const nightBtn = screen.getByText('20% Gece');
-    const dayBtn = screen.getByText('50% Günlük');
-    const hkBtn = screen.getByText('88% HK AUX');
-
-    expect(nightBtn).toBeInTheDocument();
-    expect(dayBtn).toBeInTheDocument();
-    expect(hkBtn).toBeInTheDocument();
-
-    fireEvent.click(hkBtn);
+    fireEvent.click(screen.getByText('88% HK AUX'));
     expect(api.setVolume).toHaveBeenCalledWith(88);
   });
 });

@@ -9,13 +9,13 @@ interface TabBarProps {
   queueCount?: number;
 }
 
-export const TabBar: React.FC<TabBarProps> = ({ currentTab, onTabChange, queueCount = 0 }) => {
+export const TabBar: React.FC<TabBarProps> = React.memo(({ currentTab, onTabChange, queueCount = 0 }) => {
   const tabs = [
-    { id: 'player' as TabType, label: 'Now Playing', icon: Disc3 },
-    { id: 'queue' as TabType, label: 'Queue', icon: ListMusic, badge: queueCount },
-    { id: 'library' as TabType, label: 'Library', icon: Library },
-    { id: 'search' as TabType, label: 'Search', icon: Search },
-    { id: 'system' as TabType, label: 'System', icon: Sliders },
+    { id: 'player' as TabType, label: 'Çalan', icon: Disc3 },
+    { id: 'queue' as TabType, label: 'Sıra', icon: ListMusic, badge: queueCount },
+    { id: 'library' as TabType, label: 'Arşiv', icon: Library },
+    { id: 'search' as TabType, label: 'Ara', icon: Search },
+    { id: 'system' as TabType, label: 'Sistem', icon: Sliders },
   ];
 
   return (
@@ -54,4 +54,4 @@ export const TabBar: React.FC<TabBarProps> = ({ currentTab, onTabChange, queueCo
       </div>
     </nav>
   );
-};
+});

@@ -2,112 +2,57 @@ import {
   PlayerStatus,
   PlaylistInfo,
   TrackMetadata,
-  ArtistItem,
-  AlbumItem,
+  AlbumCard,
+  RadioStation,
+  QueueState,
+  PagedResponse,
   SearchResults,
   SystemInfo,
   LyricsResponse,
   SleepTimerStatus,
+  PlayType,
 } from './types';
 
-const NTFY_API_URL = "https://ntfy.sh/clementine_remote_mert_tunnel_450d9/json?poll=1";
-const GIST_API_URL = "https://api.github.com/gists/450d94b168498b7b178cd9f1ce667344";
+const TOKEN_KEY = 'feishin_token';
+const LEGACY_TOKEN_KEY = 'clementine_token';
 
-let activeServerUrl = localStorage.getItem('clementine_server_url') || '';
-let lastTunnelPoll = 0;
-
-export async function resolveServerUrl(force = false): Promise<string> {
-  const host = window.location.host;
-  // If running directly on local server or direct trycloudflare tunnel domain, relative paths work directly
-  if (!host.includes('github.io') && !window.location.protocol.startsWith('file')) {
-    activeServerUrl = '';
-    return '';
+export const getStoredToken = (): string | null => {
+  const cur = localStorage.getItem(TOKEN_KEY);
+  if (cur) return cur;
+  const legacy = localStorage.getItem(LEGACY_TOKEN_KEY);
+  if (legacy) {
+    localStorage.setItem(TOKEN_KEY, legacy);
+    return legacy;
   }
+  return null;
+};
 
-  const now = Date.now();
-  if (!force && activeServerUrl && (now - lastTunnelPoll < 5000)) {
-    return activeServerUrl;
-  }
-  lastTunnelPoll = now;
+export const setStoredToken = (token: string) => {
+  localStorage.setItem(TOKEN_KEY, token);
+  localStorage.removeItem(LEGACY_TOKEN_KEY);
+};
 
-  // 1. If we have a stored URL, do a quick health check
-  if (activeServerUrl) {
-    try {
-      const ping = await fetch(`${activeServerUrl}/api/system/info`, { signal: AbortSignal.timeout(1200) });
-      if (ping.ok) {
-        return activeServerUrl;
-      }
-    } catch {
-      // Stored URL not responding, continue to resolve fresh tunnel
-    }
-  }
-
-  // 2. Poll ntfy.sh instant bridge
-  try {
-    const resp = await fetch(`${NTFY_API_URL}&_t=${now}`, { cache: 'no-store', signal: AbortSignal.timeout(2500) });
-    if (resp.ok) {
-      const text = await resp.text();
-      const lines = text.trim().split("\n").filter(l => l.trim().length > 0);
-      const messages = lines
-        .map(l => { try { return JSON.parse(l); } catch { return null; } })
-        .filter(m => m && m.event === "message" && m.message);
-      if (messages.length > 0) {
-        const lastMsg = messages[messages.length - 1];
-        const msg = (lastMsg.message || "").trim();
-        if (msg.startsWith("https://") && msg.includes("trycloudflare.com")) {
-          activeServerUrl = msg.replace(/\/+$/, '');
-          localStorage.setItem('clementine_server_url', activeServerUrl);
-          return activeServerUrl;
-        } else if (msg === "OFFLINE") {
-          activeServerUrl = '';
-          localStorage.removeItem('clementine_server_url');
-        }
-      }
-    }
-  } catch {
-    // ntfy error, fallback to Gist
-  }
-
-  // 3. Fallback to Gist
-  try {
-    const resp = await fetch(`${GIST_API_URL}?_t=${now}`, { cache: 'no-store', signal: AbortSignal.timeout(2500) });
-    if (resp.ok) {
-      const data = await resp.json();
-      const file = data.files && data.files["clementine_tunnel.json"];
-      if (file && file.content) {
-        const parsed = JSON.parse(file.content);
-        if (parsed && parsed.tunnel && parsed.tunnel.startsWith("https://")) {
-          activeServerUrl = parsed.tunnel.trim().replace(/\/+$/, '');
-          localStorage.setItem('clementine_server_url', activeServerUrl);
-          return activeServerUrl;
-        }
-      }
-    }
-  } catch {
-    // Offline
-  }
-
-  return activeServerUrl || '';
-}
+export const clearStoredToken = () => {
+  localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(LEGACY_TOKEN_KEY);
+};
 
 export const getApiUrl = (endpoint: string): string => {
   if (endpoint.startsWith('http://') || endpoint.startsWith('https://')) {
     return endpoint;
   }
-  const prefix = activeServerUrl ? activeServerUrl.replace(/\/+$/, '') : '';
-  const cleanEp = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
-  return `${prefix}${cleanEp}`;
+  return endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
 };
 
-export const getActiveServerUrl = (): string => activeServerUrl;
-
 const apiFetch = async (endpoint: string, options: RequestInit = {}): Promise<Response> => {
-  const url = getApiUrl(endpoint);
-  return fetch(url, options);
+  return fetch(getApiUrl(endpoint), {
+    credentials: 'same-origin',
+    ...options,
+  });
 };
 
 const getHeaders = () => {
-  const token = localStorage.getItem('clementine_token');
+  const token = getStoredToken();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };
@@ -119,7 +64,7 @@ const getHeaders = () => {
 
 const handleResponse = async (res: Response) => {
   if (res.status === 401) {
-    localStorage.removeItem('clementine_token');
+    clearStoredToken();
     window.dispatchEvent(new Event('auth_required'));
     throw new Error('Authentication required');
   }
@@ -145,21 +90,23 @@ export const api = {
     });
     const data = await handleResponse(res);
     if (data.token) {
-      localStorage.setItem('clementine_token', data.token);
+      setStoredToken(data.token);
     }
     return data;
   },
 
   checkAuth: async () => {
-    const res = await apiFetch('/api/auth/status', {
-      headers: getHeaders(),
-    });
+    const res = await apiFetch('/api/auth/status', { headers: getHeaders() });
     return handleResponse(res);
   },
 
   logout: async () => {
-    localStorage.removeItem('clementine_token');
-    await apiFetch('/api/auth/logout', { method: 'POST' });
+    const headers = getHeaders();
+    try {
+      await apiFetch('/api/auth/logout', { method: 'POST', headers });
+    } finally {
+      clearStoredToken();
+    }
   },
 
   // Player
@@ -180,11 +127,6 @@ export const api = {
 
   playPause: async () => {
     const res = await apiFetch('/api/player/play_pause', { method: 'POST', headers: getHeaders() });
-    return handleResponse(res);
-  },
-
-  stop: async () => {
-    const res = await apiFetch('/api/player/stop', { method: 'POST', headers: getHeaders() });
     return handleResponse(res);
   },
 
@@ -216,13 +158,58 @@ export const api = {
     return handleResponse(res);
   },
 
+  setShuffle: async (mode?: number) => {
+    const res = await apiFetch('/api/player/shuffle', {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify(mode !== undefined ? { mode } : {}),
+    });
+    return handleResponse(res);
+  },
+
+  setRepeat: async (mode?: number) => {
+    const res = await apiFetch('/api/player/repeat', {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify(mode !== undefined ? { mode } : {}),
+    });
+    return handleResponse(res);
+  },
+
+  setFavorite: async (favorite: boolean, id?: string) => {
+    const res = await apiFetch('/api/player/favorite', {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify({ favorite, id }),
+    });
+    return handleResponse(res);
+  },
+
+  setRating: async (rating: number, id?: string) => {
+    const res = await apiFetch('/api/player/rating', {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify({ rating, id }),
+    });
+    return handleResponse(res);
+  },
+
+  startTrackRadio: async (id?: string, playType: PlayType = 'now') => {
+    const res = await apiFetch('/api/player/track_radio', {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify({ id, play_type: playType }),
+    });
+    return handleResponse(res);
+  },
+
   getLyrics: async (artist?: string, title?: string, album?: string, duration?: number): Promise<LyricsResponse> => {
-    let url = '/api/player/lyrics?';
-    if (artist) url += `artist=${encodeURIComponent(artist)}&`;
-    if (title) url += `title=${encodeURIComponent(title)}&`;
-    if (album) url += `album=${encodeURIComponent(album)}&`;
-    if (duration) url += `duration=${encodeURIComponent(duration)}&`;
-    const res = await apiFetch(url, { headers: getHeaders() });
+    const p = new URLSearchParams();
+    if (artist) p.set('artist', artist);
+    if (title) p.set('title', title);
+    if (album) p.set('album', album);
+    if (duration) p.set('duration', String(duration));
+    const res = await apiFetch(`/api/player/lyrics?${p.toString()}`, { headers: getHeaders() });
     return handleResponse(res);
   },
 
@@ -248,145 +235,135 @@ export const api = {
     return handleResponse(res);
   },
 
-  setShuffle: async (mode: number) => {
-    const res = await apiFetch('/api/player/shuffle', {
+  // Queue
+  getQueue: async (): Promise<QueueState> => {
+    const res = await apiFetch('/api/queue/', { headers: getHeaders() });
+    return handleResponse(res);
+  },
+
+  queueJump: async (uniqueId: string) => {
+    const res = await apiFetch('/api/queue/jump', {
       method: 'POST',
       headers: getHeaders(),
-      body: JSON.stringify({ mode }),
+      body: JSON.stringify({ unique_id: uniqueId }),
     });
     return handleResponse(res);
   },
 
-  setRepeat: async (mode: number) => {
-    const res = await apiFetch('/api/player/repeat', {
+  queueRemove: async (uniqueId: string) => {
+    const res = await apiFetch('/api/queue/remove', {
       method: 'POST',
       headers: getHeaders(),
-      body: JSON.stringify({ mode }),
+      body: JSON.stringify({ unique_id: uniqueId }),
     });
     return handleResponse(res);
   },
 
-  // Playlist
-  getPlaylists: async (): Promise<PlaylistInfo[]> => {
-    const res = await apiFetch('/api/playlist/', { headers: getHeaders() });
-    return handleResponse(res);
-  },
-
-  getPlaylistSongs: async (playlistId: number, refresh: boolean = false): Promise<TrackMetadata[]> => {
-    const url = `/api/playlist/${playlistId}/songs${refresh ? '?refresh=true' : ''}`;
-    const res = await apiFetch(url, { headers: getHeaders() });
-    return handleResponse(res);
-  },
-
-  changeSong: async (playlistId: number, songIndex: number) => {
-    const res = await apiFetch('/api/playlist/change_song', {
+  queueReorder: async (uniqueId: string, targetUniqueId: string, edge: 'top' | 'bottom' = 'top') => {
+    const res = await apiFetch('/api/queue/reorder', {
       method: 'POST',
       headers: getHeaders(),
-      body: JSON.stringify({ playlist_id: playlistId, song_index: songIndex }),
+      body: JSON.stringify({ unique_id: uniqueId, target_unique_id: targetUniqueId, edge }),
     });
     return handleResponse(res);
   },
 
-  insertUrls: async (playlistId: number, urls: string[], playNow = false, enqueue = false) => {
-    const res = await apiFetch('/api/playlist/insert', {
+  queueClear: async () => {
+    const res = await apiFetch('/api/queue/clear', { method: 'POST', headers: getHeaders() });
+    return handleResponse(res);
+  },
+
+  // Playlists
+  getPlaylists: async (startIndex = 0, limit = 100, q = ''): Promise<PagedResponse<PlaylistInfo>> => {
+    const p = new URLSearchParams({ start_index: String(startIndex), limit: String(limit), q });
+    const res = await apiFetch(`/api/playlist/?${p.toString()}`, { headers: getHeaders() });
+    return handleResponse(res);
+  },
+
+  playPlaylist: async (id: string, playType: PlayType = 'now') => {
+    const res = await apiFetch('/api/playlist/play', {
       method: 'POST',
       headers: getHeaders(),
-      body: JSON.stringify({
-        playlist_id: playlistId,
-        urls,
-        play_now: playNow,
-        enqueue,
-      }),
+      body: JSON.stringify({ id, play_type: playType }),
     });
     return handleResponse(res);
   },
 
-  removeSongs: async (playlistId: number, songIndices: number[]) => {
-    const res = await apiFetch('/api/playlist/remove', {
+  addToPlaylist: async (playlistId: string, songId: string) => {
+    const res = await apiFetch('/api/playlist/add_song', {
       method: 'POST',
       headers: getHeaders(),
-      body: JSON.stringify({ playlist_id: playlistId, song_indices: songIndices }),
+      body: JSON.stringify({ playlist_id: playlistId, song_id: songId }),
     });
     return handleResponse(res);
   },
 
-  clearPlaylist: async (playlistId?: number) => {
-    const res = await apiFetch('/api/playlist/clear', {
+  // Library (Feishin live browse)
+  getAlbums: async (startIndex = 0, limit = 60, q = ''): Promise<PagedResponse<AlbumCard>> => {
+    const p = new URLSearchParams({ start_index: String(startIndex), limit: String(limit), q });
+    const res = await apiFetch(`/api/library/albums?${p.toString()}`, { headers: getHeaders() });
+    return handleResponse(res);
+  },
+
+  getTracks: async (startIndex = 0, limit = 60, q = ''): Promise<PagedResponse<TrackMetadata>> => {
+    const p = new URLSearchParams({ start_index: String(startIndex), limit: String(limit), q });
+    const res = await apiFetch(`/api/library/tracks?${p.toString()}`, { headers: getHeaders() });
+    return handleResponse(res);
+  },
+
+  playAlbum: async (id: string, playType: PlayType = 'now') => {
+    const res = await apiFetch('/api/library/play_album', {
       method: 'POST',
       headers: getHeaders(),
-      body: JSON.stringify({ playlist_id: playlistId }),
+      body: JSON.stringify({ id, play_type: playType }),
     });
     return handleResponse(res);
   },
 
-  createPlaylist: async (name: string) => {
-    const res = await apiFetch('/api/playlist/create', {
+  playTrack: async (id: string, playType: PlayType = 'now') => {
+    const res = await apiFetch('/api/library/play_track', {
       method: 'POST',
       headers: getHeaders(),
-      body: JSON.stringify({ name }),
+      body: JSON.stringify({ id, play_type: playType }),
     });
     return handleResponse(res);
   },
 
-  renamePlaylist: async (playlistId: number, name: string) => {
-    const res = await apiFetch('/api/playlist/rename', {
+  playTrackRadio: async (id: string, playType: PlayType = 'now') => {
+    const res = await apiFetch('/api/library/play_track_radio', {
       method: 'POST',
       headers: getHeaders(),
-      body: JSON.stringify({ playlist_id: playlistId, name }),
+      body: JSON.stringify({ id, play_type: playType }),
     });
     return handleResponse(res);
   },
 
-  activatePlaylist: async (playlistId: number) => {
-    const res = await apiFetch(`/api/playlist/${playlistId}/activate`, {
+  // Radio
+  getRadios: async (startIndex = 0, limit = 50, q = ''): Promise<PagedResponse<RadioStation>> => {
+    const p = new URLSearchParams({ start_index: String(startIndex), limit: String(limit), q });
+    const res = await apiFetch(`/api/radio/?${p.toString()}`, { headers: getHeaders() });
+    return handleResponse(res);
+  },
+
+  playRadio: async (id: string) => {
+    const res = await apiFetch('/api/radio/play', {
       method: 'POST',
       headers: getHeaders(),
+      body: JSON.stringify({ id }),
     });
     return handleResponse(res);
   },
 
-  closePlaylist: async (playlistId: number) => {
-    const res = await apiFetch(`/api/playlist/${playlistId}/close`, {
-      method: 'POST',
-      headers: getHeaders(),
-    });
-    return handleResponse(res);
-  },
-
-  // Library
-  getArtists: async (format?: string): Promise<ArtistItem[]> => {
-    const url = format ? `/api/library/artists?format=${encodeURIComponent(format)}` : '/api/library/artists';
-    const res = await apiFetch(url, { headers: getHeaders() });
-    return handleResponse(res);
-  },
-
-  getAlbums: async (artist?: string, format?: string): Promise<AlbumItem[]> => {
-    let url = '/api/library/albums?';
-    if (artist) url += `artist=${encodeURIComponent(artist)}&`;
-    if (format) url += `format=${encodeURIComponent(format)}&`;
-    const res = await apiFetch(url, { headers: getHeaders() });
-    return handleResponse(res);
-  },
-
-  getTracks: async (artist?: string, album?: string, format?: string): Promise<TrackMetadata[]> => {
-    let url = '/api/library/tracks?';
-    if (artist) url += `artist=${encodeURIComponent(artist)}&`;
-    if (album) url += `album=${encodeURIComponent(album)}&`;
-    if (format) url += `format=${encodeURIComponent(format)}&`;
-    const res = await apiFetch(url, { headers: getHeaders() });
-    return handleResponse(res);
-  },
-
-  search: async (query: string, format?: string): Promise<SearchResults> => {
-    let url = `/api/library/search?q=${encodeURIComponent(query)}`;
-    if (format) url += `&format=${encodeURIComponent(format)}`;
-    const res = await apiFetch(url, { headers: getHeaders() });
+  // Search
+  search: async (query: string, limit = 25): Promise<SearchResults> => {
+    const p = new URLSearchParams({ q: query, limit: String(limit) });
+    const res = await apiFetch(`/api/library/search?${p.toString()}`, { headers: getHeaders() });
     return handleResponse(res);
   },
 
   // System
   getSystemInfo: async (): Promise<SystemInfo> => {
-    const res = await apiFetch('/api/system/info');
+    const res = await apiFetch('/api/system/info', { headers: getHeaders() });
     return handleResponse(res);
   },
 };

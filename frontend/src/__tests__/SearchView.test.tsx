@@ -6,63 +6,31 @@ import { api } from '../api';
 vi.mock('../api', () => ({
   api: {
     search: vi.fn(),
-    insertUrls: vi.fn().mockResolvedValue({ status: 'ok' }),
+    playTrack: vi.fn(),
+    playAlbum: vi.fn(),
+    playPlaylist: vi.fn(),
+    playRadio: vi.fn(),
   },
+  getApiUrl: (url: string) => url,
 }));
 
-const mockSearchResults = {
-  query: 'Pink',
-  artists: [{ name: 'Pink Floyd', track_count: 50, album_count: 4 }],
-  albums: [{ name: 'The Wall', artist: 'Pink Floyd', year: '1979', track_count: 26, art_available: true, sample_track_url: 'file:///music/wall.flac' }],
-  tracks: [{ index: 0, title: 'Comfortably Numb', artist: 'Pink Floyd', album: 'The Wall', length: 382, pretty_length: '6:22', is_local: true, url: 'file:///music/numb.flac' }],
-};
-
-describe('SearchView Component', () => {
+describe('SearchView (Feishin)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    (api.search as any).mockResolvedValue(mockSearchResults);
-  });
-
-  it('debounces search input and displays results with thumbnails', async () => {
-    render(<SearchView activePlaylistId={7} />);
-
-    const searchInput = screen.getByPlaceholderText(/search songs, artists, albums/i);
-    fireEvent.change(searchInput, { target: { value: 'Pink' } });
-
-    await waitFor(() => {
-      expect(api.search).toHaveBeenCalledWith('Pink', undefined);
-      expect(screen.getAllByText('Pink Floyd')[0]).toBeInTheDocument();
-      expect(screen.getByText('The Wall')).toBeInTheDocument();
-      expect(screen.getByText('Comfortably Numb')).toBeInTheDocument();
-    });
-
-    // Test format filter buttons
-    const flacBtn = screen.getByRole('button', { name: 'FLAC' });
-    fireEvent.click(flacBtn);
-
-    await waitFor(() => {
-      expect(api.search).toHaveBeenCalledWith('Pink', 'FLAC');
+    (api.search as any).mockResolvedValue({
+      query: 'Pink',
+      tracks: [{ id: 't1', index: 0, title: 'Comfortably Numb', artist: 'Pink Floyd', album: 'The Wall', length: 382, pretty_length: '6:22', is_local: true }],
+      albums: [{ id: 'a1', name: 'The Wall', artist: 'Pink Floyd', song_count: 26, duration: 4800, has_art: false }],
+      playlists: [],
+      radios: [],
     });
   });
 
-  it('queues a track from search results using the active playlist ID', async () => {
-    render(<SearchView activePlaylistId={7} />);
-
-    const searchInput = screen.getByPlaceholderText(/search songs, artists, albums/i);
-    fireEvent.change(searchInput, { target: { value: 'Pink' } });
-
-    await waitFor(() => {
-      expect(screen.getByText('Comfortably Numb')).toBeInTheDocument();
-    });
-
-    const queueBtn = screen.getByLabelText('Queue Comfortably Numb');
-    fireEvent.click(queueBtn);
-
-    expect(api.insertUrls).toHaveBeenCalledWith(
-      7,
-      ['file:///music/numb.flac'],
-      false,
-      true
-    );
+  it('debounces search and plays matching track', async () => {
+    render(<SearchView />);
+    fireEvent.change(screen.getByPlaceholderText(/Feishin'de parça/i), { target: { value: 'Pink' } });
+    await waitFor(() => expect(screen.getByText('Comfortably Numb')).toBeInTheDocument());
+    fireEvent.click(screen.getByText('Comfortably Numb'));
+    expect(api.playTrack).toHaveBeenCalledWith('t1', 'now');
   });
 });

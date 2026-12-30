@@ -21,3 +21,8 @@ frontend/.vite/
 
 # Clementine backups
 *.bak
+
+# Extra local state & wrangler cache
+.env.*
+.auth_state.json
+**/.wrangler/

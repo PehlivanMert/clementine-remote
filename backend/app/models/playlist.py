@@ -1,54 +1,78 @@
-from typing import List, Optional
+from typing import Optional, List
 from pydantic import BaseModel
-from .player import TrackMetadata
+
 
 class PlaylistInfo(BaseModel):
-    id: int
+    id: str
     name: str
-    item_count: int = 0
-    active: bool = False
-    closed: bool = False
-    favorite: bool = False
+    song_count: int = 0
+    duration: int = 0  # seconds
+    pretty_duration: str = "0:00"
+    has_art: bool = False
+    art_url: Optional[str] = None
 
-class PlaylistSongs(BaseModel):
-    playlist: PlaylistInfo
-    songs: List[TrackMetadata] = []
 
-class ChangeSongRequest(BaseModel):
-    playlist_id: Optional[int] = None
-    song_index: int
-
-class InsertUrlsRequest(BaseModel):
-    playlist_id: Optional[int] = None
-    urls: List[str]
-    position: int = -1
-    play_now: bool = False
-    enqueue: bool = False
-    new_playlist_name: Optional[str] = None
-
-class RemoveSongsRequest(BaseModel):
-    playlist_id: Optional[int] = None
-    song_indices: List[int]
-
-class ClearPlaylistRequest(BaseModel):
-    playlist_id: Optional[int] = None
-
-class UpdatePlaylistRequest(BaseModel):
-    playlist_id: Optional[int] = None
-    new_playlist_name: Optional[str] = None
-    create_new_playlist: bool = False
-    clear_playlist: bool = False
-
-class CreatePlaylistRequest(BaseModel):
+class AlbumCard(BaseModel):
+    id: str
     name: str
+    artist: str = ""
+    song_count: int = 0
+    duration: int = 0  # seconds
+    year: Optional[str] = None
+    has_art: bool = False
+    art_url: Optional[str] = None
 
-class RenamePlaylistRequest(BaseModel):
-    playlist_id: int
+
+class RadioStation(BaseModel):
+    id: str
     name: str
+    homepage_url: Optional[str] = None
+    has_art: bool = False
+    art_url: Optional[str] = None
 
-class ActivatePlaylistRequest(BaseModel):
-    playlist_id: int
 
-class ClosePlaylistRequest(BaseModel):
-    playlist_id: int
+class QueueItem(BaseModel):
+    id: str
+    unique_id: str
+    index: int = 0
+    title: str = ""
+    artist: str = ""
+    album: str = ""
+    length: int = 0  # seconds
+    pretty_length: str = "0:00"
+    has_art: bool = False
+    art_url: Optional[str] = None
+    is_current: bool = False
 
+
+class QueueState(BaseModel):
+    current_unique_id: Optional[str] = None
+    items: List[QueueItem] = []
+
+
+class PlayByIdRequest(BaseModel):
+    id: str
+    play_type: str = "now"  # now | next | last | shuffle | nextShuffle | lastShuffle
+
+
+class PlayRadioRequest(BaseModel):
+    id: str
+
+
+class AddToPlaylistRequest(BaseModel):
+    playlist_id: str
+    song_id: str
+
+
+class QueueJumpRequest(BaseModel):
+    unique_id: str
+
+
+class QueueRemoveRequest(BaseModel):
+    unique_id: str
+
+
+class QueueReorderRequest(BaseModel):
+    unique_id: str
+    target_unique_id: str
+    edge: str = "top"  # "top" | "bottom"

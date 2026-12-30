@@ -3,9 +3,8 @@ import json
 import pytest
 from unittest.mock import AsyncMock, patch, MagicMock
 from backend.app.websocket.manager import serialize_for_ws, manager
-from backend.app.adapters.clementine.client import ClementineClient
+from backend.app.adapters.clementine.client import ClementineClient, PlaylistInfo
 from backend.app.models.player import TrackMetadata
-from backend.app.models.playlist import PlaylistInfo
 from backend.app.adapters.clementine import remotecontrolmessages_pb2 as pb
 from fastapi.testclient import TestClient
 from backend.app.main import app
@@ -198,15 +197,16 @@ def auth_headers():
     token = res.json()["token"]
     return {"Authorization": f"Bearer {token}"}
 
-def test_get_playlist_songs_fast_path_empty(auth_headers):
-    """Verify that get_playlist_songs API returns [] immediately if item_count is 0."""
-    from backend.app.adapters.clementine.client import clementine_client
-    clementine_client.playlists[99] = PlaylistInfo(id=99, name="Empty List", item_count=0, active=False)
-    client = TestClient(app)
+def test_get_playlist_songs_fast_path_empty():
+    """Verify that request_playlist_songs returns [] immediately if item_count is 0."""
+    async def _test():
+        client = ClementineClient()
+        client._send_message = AsyncMock()
+        client.playlists[99] = PlaylistInfo(id=99, name="Empty List", item_count=0, active=False)
+        songs = await client.request_playlist_songs(99, wait_response=True, timeout=0.5)
+        assert songs == []
 
-    response = client.get("/api/playlist/99/songs", headers=auth_headers)
-    assert response.status_code == 200
-    assert response.json() == []
+    asyncio.run(_test())
 
 def test_broadcast_failsafe_with_custom_object():
     """Verify that manager.broadcast does not crash on unhandled objects thanks to the fallback default serializer."""

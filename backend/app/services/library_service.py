@@ -35,6 +35,20 @@ class LibraryService:
         self._indexed = True
         logger.info(f"Library initialized: {len(self._tracks)} tracks, {len(self._artists)} artists, {len(self._albums)} albums.")
 
+    def refresh(self) -> Dict[str, int]:
+        """Force re-index the library from Clementine DB and MUSIC_DIR."""
+        self._indexed = False
+        loaded_from_db = self._load_from_clementine_db()
+        if not loaded_from_db or len(self._tracks) == 0:
+            self._scan_music_directory()
+        self._indexed = True
+        logger.info(f"Library refreshed: {len(self._tracks)} tracks, {len(self._artists)} artists, {len(self._albums)} albums.")
+        return {
+            "tracks": len(self._tracks),
+            "artists": len(self._artists),
+            "albums": len(self._albums)
+        }
+
     def _load_from_clementine_db(self) -> bool:
         if not os.path.exists(self.db_path):
             return False

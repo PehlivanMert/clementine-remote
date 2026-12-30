@@ -1,0 +1,7 @@
+name = "clementine-standby-gateway"
+main = "src/index.js"
+compatibility_date = "2024-11-01"
+
+routes = [
+  { pattern = "clementine.mertpehlivan.co.uk/*", zone_id = "4adf10dee482b3c9182f174a1a07f829" }
+]

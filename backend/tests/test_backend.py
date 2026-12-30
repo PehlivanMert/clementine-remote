@@ -25,10 +25,16 @@ def test_system_info():
     res = client.get("/api/system/info")
     assert res.status_code == 200
     data = res.json()
-    assert "lan_ip" in data
-    assert "clementine_connected" in data
-    assert data["server_port"] == settings.SERVER_PORT
-    assert not data["lan_ip"].startswith("172.16.0.")  # Must not be CloudflareWARP VPN!
+    assert data == {"online": True}
+
+    token = create_access_token({"sub": "test_user"})
+    auth_res = client.get("/api/system/info", headers={"Authorization": f"Bearer {token}"})
+    assert auth_res.status_code == 200
+    auth_data = auth_res.json()
+    assert "lan_ip" in auth_data
+    assert "feishin_connected" in auth_data
+    assert auth_data["server_port"] == settings.SERVER_PORT
+    assert not auth_data["lan_ip"].startswith("172.16.0.")  # Must not be CloudflareWARP VPN!
 
 def test_lan_ip_detection():
     ip = detect_lan_ip()
@@ -68,15 +74,23 @@ def test_auth_flow():
     assert "volume" in status_data
 
     # 5. Access library with token
-    res = client.get("/api/library/artists", headers=headers)
-    assert res.status_code == 200
-    artists = res.json()
-    assert isinstance(artists, list)
+    from unittest.mock import AsyncMock, patch
+    from backend.app.adapters.feishin.client import feishin_client
+    with (
+        patch.object(feishin_client, "get_albums", new=AsyncMock(return_value={"items": [], "total_count": 0})),
+        patch.object(feishin_client, "get_tracks", new=AsyncMock(return_value={"items": [], "total_count": 0})),
+        patch.object(feishin_client, "get_playlists", new=AsyncMock(return_value={"items": [], "total_count": 0})),
+        patch.object(feishin_client, "get_radios", new=AsyncMock(return_value={"items": [], "total_count": 0})),
+    ):
+        res = client.get("/api/library/albums", headers=headers)
+        assert res.status_code == 200
+        albums = res.json()
+        assert "items" in albums
 
-    res = client.get("/api/library/search?q=pink", headers=headers)
-    assert res.status_code == 200
-    search_data = res.json()
-    assert "tracks" in search_data
+        res = client.get("/api/library/search?q=pink", headers=headers)
+        assert res.status_code == 200
+        search_data = res.json()
+        assert "tracks" in search_data
 
 def test_login_rate_limiting():
     fake_ip = "192.168.1.100"
@@ -101,7 +115,7 @@ def test_websocket_unauthenticated_rejection():
 
 def test_websocket_authenticated_acceptance():
     token = create_access_token({"sub": "test_user"})
-    with client.websocket_connect(f"/ws?token={token}") as ws:
+    with client.websocket_connect("/ws", headers={"Authorization": f"Bearer {token}"}) as ws:
         data = ws.receive_json()
         assert data["event"] == "initial_state"
         assert "status" in data["data"]
@@ -110,9 +124,9 @@ def test_spa_serving():
     res = client.get("/")
     assert res.status_code == 200
     assert "<!doctype html>" in res.text
-    assert "Clementine Web Remote" in res.text
+    assert "Feishin Web Remote" in res.text
 
 def test_manifest_serving():
     res = client.get("/manifest.webmanifest")
     assert res.status_code == 200
-    assert "Clementine Web Remote" in res.text
+    assert "Feishin Web Remote" in res.text
